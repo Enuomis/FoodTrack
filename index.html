@@ -33,7 +33,7 @@ summary{font-weight:600}details>*+*{margin-top:8px}
 <section>
   <div class="big" id="kcal">0 kcal</div>
   <div class="mute" id="budget"></div>
-  <div class="macros"><div><b id="p">0 g</b>Protein</div><div><b id="c">0 g</b>Carbs</div><div><b id="f">0 g</b>Fat</div></div>
+  <div class="macros"><div><b id="p">0 g</b>Protein<div class="mute" id="pleft"></div></div><div><b id="c">0 g</b>Carbs<div class="mute" id="cleft"></div></div><div><b id="f">0 g</b>Fat<div class="mute" id="fleft"></div></div></div>
   <div class="row" style="margin:12px 0 0"><button class="alt" id="sync">Sync intervals.icu</button></div>
 </section>
 
@@ -56,11 +56,21 @@ summary{font-weight:600}details>*+*{margin-top:8px}
   <div class="mute" id="msg" role="status"></div>
 </section>
 
-<section><h2>Eaten</h2><ul id="list"></ul></section>
+<section><h2>Meals</h2>
+  <div class="row"><select id="meals"></select><button id="addMeal" style="width:auto">Add</button><button class="alt" id="delMeal" style="width:auto">Delete</button></div>
+</section>
+
+<section><h2>Eaten</h2><ul id="list"></ul>
+  <div class="mute">Tick items below to save them together as a meal.</div>
+  <div class="row" style="margin-top:8px"><input id="mealName" placeholder="Meal name"><button id="saveMeal" style="width:auto">Save meal</button></div>
+  <div class="mute" id="mealMsg" role="status"></div>
+</section>
 
 <section><details>
   <summary>Settings and backup</summary>
   <label>Daily base target, kcal (before exercise)<input id="target" inputmode="numeric"></label>
+  <div class="row"><label>Protein target g<input id="tp" inputmode="numeric"></label><label>Carbs target g<input id="tc" inputmode="numeric"></label><label>Fat target g<input id="tf" inputmode="numeric"></label></div>
+  <label>Add exercise kcal to carb target (4 kcal = 1 g)<select id="boost"><option value="">No</option><option value="1">Yes</option></select></label>
   <label>intervals.icu API key<input id="key" type="password" autocomplete="off"></label>
   <button class="alt" id="export">Export backup</button>
   <label>Import backup<input type="file" id="import" accept=".json"></label>
@@ -70,7 +80,7 @@ summary{font-weight:600}details>*+*{margin-top:8px}
 <script>
 const $=id=>document.getElementById(id);
 const KEY='fuellog';
-let db={days:{},foods:{},burn:{},target:'',key:''};
+let db={days:{},foods:{},burn:{},meals:{},target:'',key:'',tp:'',tc:'',tf:'',boost:''};
 try{Object.assign(db,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){say('Could not save on this device.')}};
 const say=t=>$('msg').textContent=t;
@@ -98,15 +108,23 @@ function render(){
   const day=$('date').value,items=db.days[day]||[];
   const t=items.reduce((a,i)=>({k:a.k+i.k,p:a.p+i.p,c:a.c+i.c,f:a.f+i.f}),{k:0,p:0,c:0,f:0});
   $('kcal').textContent=Math.round(t.k)+' kcal';
-  for(const m of ['p','c','f']) $(m).textContent=Math.round(t[m])+' g';
+  for(const m of ['p','c','f']){
+    let goal=parseFloat(db['t'+m])||0;
+    if(goal&&m==='c'&&db.boost) goal+=(db.burn[day]||0)/4;
+    const left=Math.round(goal-t[m]);
+    $(m).textContent=goal?`${Math.round(t[m])} / ${Math.round(goal)} g`:`${Math.round(t[m])} g`;
+    $(m+'left').textContent=goal?(left>=0?`${left} g left`:`${-left} g over`):'';
+  }
   const burn=db.burn[day]||0,target=parseFloat(db.target)||0;
   $('budget').textContent=target?`${Math.round(target+burn-t.k)} left (target ${target} + ${burn} exercise)`:`${burn} kcal exercise`;
   $('list').replaceChildren(...items.map((i,n)=>{
     const li=document.createElement('li'),s=document.createElement('span'),b=document.createElement('button');
     s.textContent=`${i.name}, ${i.amt} ${i.unit}: ${Math.round(i.k)} kcal (P ${Math.round(i.p)} / C ${Math.round(i.c)} / F ${Math.round(i.f)} g)`;
     b.textContent='✕';b.className='alt';b.onclick=()=>{items.splice(n,1);save();render()};
-    li.append(s,b);return li;
+    const x=document.createElement('input');x.type='checkbox';x.dataset.n=n;x.style.width='auto';x.setAttribute('aria-label','Select '+i.name);
+    s.style.flex='1';li.append(x,s,b);return li;
   }));
+  $('meals').replaceChildren(new Option('Choose a meal…',''),...Object.keys(db.meals).sort().map(n=>new Option(n,n)));
   $('saved').replaceChildren(new Option('Choose…',''),...Object.keys(db.foods).sort().map(n=>new Option(n,n)));
 }
 function fill(food){
@@ -157,27 +175,51 @@ $('add').onclick=()=>{
   food.name=name;db.foods[name]=food;
   save();render();fill({});$('code').value='';say('Added.');
 };
-$('sync').onclick=async()=>{
-  if(!db.key){$('budget').textContent='Add your API key in Settings first.';return}
+async function sync(){
+  if(!db.key)return;
   const day=$('date').value;
   try{
     const r=await fetch(`https://intervals.icu/api/v1/athlete/0/activities?oldest=${day}T00:00:00&newest=${day}T23:59:59`,{headers:{Authorization:'Basic '+btoa('API_KEY:'+db.key)}});
     if(!r.ok)throw new Error('error '+r.status);
     db.burn[day]=Math.round((await r.json()).reduce((a,x)=>a+(x.calories||0),0));
     save();render();
-  }catch(e){$('budget').textContent='Sync failed: '+e.message}
+  }catch(e){if($('date').value===day)$('budget').textContent='Sync failed: '+e.message}
+}
+$('sync').onclick=()=>{if(!db.key){$('budget').textContent='Add your API key in Settings first.';return}sync()};
+$('saveMeal').onclick=()=>{
+  const name=$('mealName').value.trim(),items=db.days[$('date').value]||[];
+  const picked=[...document.querySelectorAll('#list input:checked')].map(x=>({...items[x.dataset.n]}));
+  if(!name||!picked.length){$('mealMsg').textContent='Tick at least one item and enter a name.';return}
+  if(db.meals[name]&&!confirm('Replace the meal "'+name+'"?'))return;
+  db.meals[name]=picked;save();render();$('mealName').value='';$('mealMsg').textContent='Meal saved.';
 };
-function shift(n){const d=new Date($('date').value+'T12:00');d.setDate(d.getDate()+n);$('date').value=iso(d);render()}
-$('prev').onclick=()=>shift(-1);$('next').onclick=()=>shift(1);$('date').onchange=render;
+$('addMeal').onclick=()=>{
+  const meal=db.meals[$('meals').value];if(!meal)return;
+  (db.days[$('date').value]??=[]).push(...meal.map(i=>({...i})));save();render();
+};
+$('delMeal').onclick=()=>{
+  const name=$('meals').value;
+  if(name&&confirm('Delete the meal "'+name+'"?')){delete db.meals[name];save();render()}
+};
+// on reopening: move to the new day if it changed, then sync
+let today=iso(new Date());
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)return;
+  const now=iso(new Date());
+  if(now!==today){if($('date').value===today)$('date').value=now;today=now;render()}
+  sync();
+});
+function shift(n){const d=new Date($('date').value+'T12:00');d.setDate(d.getDate()+n);$('date').value=iso(d);render();sync()}
+$('prev').onclick=()=>shift(-1);$('next').onclick=()=>shift(1);$('date').onchange=()=>{render();sync()};
 for(const id of ['amt','unit','per','basis','dens','k100','p100','c100','f100']) $(id).addEventListener('input',preview);
-for(const id of ['target','key']){$(id).value=db[id];$(id).onchange=()=>{db[id]=$(id).value.trim();save();render()}}
+for(const id of ['target','key','tp','tc','tf','boost']){$(id).value=db[id];$(id).onchange=()=>{db[id]=$(id).value.trim();save();render();if(id==='key')sync()}}
 $('export').onclick=()=>{
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([JSON.stringify({...db,key:''})],{type:'application/json'}));
   a.download='fuel-log-backup.json';a.click();
 };
 $('import').onchange=async e=>{
-  try{const d=JSON.parse(await e.target.files[0].text());if(!d.days||!d.foods)throw 0;db={...db,...d,key:db.key};save();$('target').value=db.target;render();say('Backup restored.')}
+  try{const d=JSON.parse(await e.target.files[0].text());if(!d.days||!d.foods)throw 0;db={...db,...d,key:db.key};save();for(const id of ['target','tp','tc','tf','boost'])$(id).value=db[id];render();say('Backup restored.')}
   catch(x){say('That file is not a valid backup.')}
 };
 // built-in produce, raw, per 100 g: name, kcal, protein, carbs, fat (added once, never overwrites yours)
@@ -224,7 +266,7 @@ const keep=()=>{try{localStorage.setItem(KEY+'-draft',JSON.stringify(DRAFT.map(i
 try{const d=JSON.parse(localStorage.getItem(KEY+'-draft'));if(d)DRAFT.forEach((id,n)=>$(id).value=d[n]??$(id).value)}catch(e){}
 addEventListener('pagehide',keep);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)keep()});
-preview();
+preview();sync();
 
 // ask the browser not to evict the data, and warn if it cannot be stored
 navigator.storage?.persist?.();
