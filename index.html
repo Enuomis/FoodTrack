@@ -73,6 +73,8 @@ summary{font-weight:600}details>*+*{margin-top:8px}
   <div class="row"><label>Protein target g<input id="tp" inputmode="numeric"></label><label>Carbs target g<input id="tc" inputmode="numeric"></label><label>Fat target g<input id="tf" inputmode="numeric"></label></div>
   <label>Add exercise kcal to carb target (4 kcal = 1 g)<select id="boost"><option value="">No</option><option value="1">Yes</option></select></label>
   <label>intervals.icu API key<input id="key" type="password" autocomplete="off"></label>
+  <button class="alt" id="push">Push nutrition history to intervals.icu</button>
+  <div class="mute" id="pushMsg" role="status"></div>
   <button class="alt" id="export">Export backup</button>
   <label>Import backup<input type="file" id="import" accept=".json"></label>
 </details></section>
@@ -190,6 +192,23 @@ async function sync(){
   }catch(e){if($('date').value===day)$('budget').textContent='Sync failed: '+e.message}
 }
 $('sync').onclick=()=>{if(!db.key){$('budget').textContent='Add your API key in Settings first.';return}sync()};
+$('push').onclick=async()=>{
+  const out=t=>$('pushMsg').textContent=t;
+  if(!db.key)return out('Add your API key first.');
+  const rows=Object.entries(db.days).filter(([,items])=>items.length).sort().map(([id,items])=>{
+    const sum=m=>Math.round(items.reduce((a,i)=>a+i[m],0));
+    return {id,kcalConsumed:sum('k'),protein:sum('p'),carbohydrates:sum('c'),fatTotal:sum('f')};
+  });
+  if(!rows.length)return out('Nothing to push yet.');
+  if(!confirm(`Send ${rows.length} day(s), ${rows[0].id} to ${rows.at(-1).id}? This replaces nutrition values already in intervals.icu for those days.`))return;
+  $('push').disabled=true;out('Sending…');
+  try{
+    const r=await fetch('https://intervals.icu/api/v1/athlete/0/wellness-bulk',{method:'PUT',headers:{Authorization:'Basic '+btoa('API_KEY:'+db.key),'Content-Type':'application/json'},body:JSON.stringify(rows)});
+    if(!r.ok)throw new Error('error '+r.status);
+    out(`Sent ${rows.length} day(s).`);
+  }catch(e){out('Push failed: '+e.message)}
+  $('push').disabled=false;
+};
 $('saveMeal').onclick=()=>{
   const name=$('mealName').value.trim(),items=db.days[$('date').value]||[];
   const picked=[...document.querySelectorAll('#list input:checked')].map(x=>({...items[x.dataset.n]}));
