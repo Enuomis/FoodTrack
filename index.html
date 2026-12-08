@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fuel Log">
+<title>Fuel Log</title>
+<style>
+:root{--bg:#f4f5f2;--card:#fff;--ink:#17201a;--mute:#667068;--acc:#1f7a4d;--line:#dde1da}
+@media(prefers-color-scheme:dark){:root{--bg:#101411;--card:#1a201c;--ink:#eef2ee;--mute:#98a39b;--acc:#4cc48a;--line:#2c352f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px -apple-system,system-ui,sans-serif;padding:calc(env(safe-area-inset-top) + 12px) 16px 40px;max-width:520px;margin:auto}
+section{background:var(--card);border-radius:14px;padding:14px;margin-bottom:12px}
+h2{font-size:1rem;margin:0 0 10px}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:10px;width:100%;min-width:0}
+button{background:var(--acc);color:#fff;border:0;font-weight:600}
+button.alt{background:transparent;color:var(--acc);border:1px solid var(--line)}
+label{font-size:.8rem;color:var(--mute);display:block}
+.row{display:flex;gap:8px;margin-bottom:8px;align-items:end}
+.big{font-size:2.2rem;font-weight:700}.mute{color:var(--mute);font-size:.85rem}
+.macros{display:grid;grid-template-columns:repeat(3,1fr);text-align:center;margin-top:10px}
+.macros b{display:block;font-size:1.3rem}
+li{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+ul{list-style:none;margin:0;padding:0}li button{width:auto;padding:4px 10px}
+video{width:100%;border-radius:9px;display:none}
+summary{font-weight:600}details>*+*{margin-top:8px}
+</style>
+</head>
+<body>
+<div class="row"><button class="alt" id="prev">‹</button><input type="date" id="date"><button class="alt" id="next">›</button></div>
+
+<section>
+  <div class="big" id="kcal">0 kcal</div>
+  <div class="mute" id="budget"></div>
+  <div class="macros"><div><b id="p">0 g</b>Protein</div><div><b id="c">0 g</b>Carbs</div><div><b id="f">0 g</b>Fat</div></div>
+  <div class="row" style="margin:12px 0 0"><button class="alt" id="sync">Sync intervals.icu</button></div>
+</section>
+
+<section>
+  <h2>Add food</h2>
+  <div class="row"><button id="scan">Scan barcode</button></div>
+  <video id="video" playsinline muted></video>
+  <div class="row"><input id="code" inputmode="numeric" placeholder="or type barcode"><button class="alt" id="lookup" style="width:auto">Find</button></div>
+  <div class="row"><label style="flex:1">Saved foods<select id="saved"></select></label></div>
+  <div class="row"><label style="flex:1">Name<input id="name"></label></div>
+  <div class="row"><label style="flex:1">Label values are per<select id="basis"><option value="g">100 g</option><option value="ml">100 ml</option></select></label>
+    <label style="flex:1">kcal<input id="k100" inputmode="decimal"></label></div>
+  <div class="row"><label>Protein g<input id="p100" inputmode="decimal"></label><label>Carbs g<input id="c100" inputmode="decimal"></label><label>Fat g<input id="f100" inputmode="decimal"></label></div>
+  <div class="row"><label style="flex:1">Amount eaten<input id="amt" inputmode="decimal"></label>
+    <label style="flex:1">Unit<select id="unit"><option value="g">g</option><option value="ml">ml</option><option value="tsp">tsp (5 ml)</option><option value="tbsp">tbsp (15 ml)</option><option value="cup">cup (250 ml)</option></select></label></div>
+  <div class="row" id="densRow" hidden><label style="flex:1">Density, g per ml (water 1, milk 1.03, oil 0.92, flour about 0.53)<input id="dens" inputmode="decimal"></label></div>
+  <div class="mute" id="preview"></div>
+  <div class="row" style="margin-top:8px"><button id="add">Add to day</button></div>
+  <div class="mute" id="msg" role="status"></div>
+</section>
+
+<section><h2>Eaten</h2><ul id="list"></ul></section>
+
+<section><details>
+  <summary>Settings and backup</summary>
+  <label>Daily base target, kcal (before exercise)<input id="target" inputmode="numeric"></label>
+  <label>intervals.icu API key<input id="key" type="password" autocomplete="off"></label>
+  <button class="alt" id="export">Export backup</button>
+  <label>Import backup<input type="file" id="import" accept=".json"></label>
+</details></section>
+
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const KEY='fuellog';
+let db={days:{},foods:{},burn:{},target:'',key:''};
+try{Object.assign(db,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){say('Could not save on this device.')}};
+const say=t=>$('msg').textContent=t;
+const num=id=>parseFloat($(id).value.replace(',','.'))||0;
+const iso=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const ML={ml:1,tsp:5,tbsp:15,cup:250};
+
+// amount expressed in the label's basis (g or ml)
+function inBasis(amount,unit,basis,density){
+  if(unit==='g') return basis==='g'?amount:amount/density;
+  const ml=amount*ML[unit];
+  return basis==='ml'?ml:ml*density;
+}
+function portion(){
+  const basis=$('basis').value,unit=$('unit').value;
+  const q=inBasis(num('amt'),unit,basis,num('dens')||1)/100;
+  return {k:num('k100')*q,p:num('p100')*q,c:num('c100')*q,f:num('f100')*q};
+}
+function preview(){
+  $('densRow').hidden=($('unit').value==='g')===($('basis').value==='g');
+  const x=portion();
+  $('preview').textContent=num('amt')?`${Math.round(x.k)} kcal · P ${x.p.toFixed(1)} g · C ${x.c.toFixed(1)} g · F ${x.f.toFixed(1)} g`:'';
+}
+function render(){
+  const day=$('date').value,items=db.days[day]||[];
+  const t=items.reduce((a,i)=>({k:a.k+i.k,p:a.p+i.p,c:a.c+i.c,f:a.f+i.f}),{k:0,p:0,c:0,f:0});
+  $('kcal').textContent=Math.round(t.k)+' kcal';
+  for(const m of ['p','c','f']) $(m).textContent=Math.round(t[m])+' g';
+  const burn=db.burn[day]||0,target=parseFloat(db.target)||0;
+  $('budget').textContent=target?`${Math.round(target+burn-t.k)} left (target ${target} + ${burn} exercise)`:`${burn} kcal exercise`;
+  $('list').replaceChildren(...items.map((i,n)=>{
+    const li=document.createElement('li'),s=document.createElement('span'),b=document.createElement('button');
+    s.textContent=`${i.name}, ${i.amt} ${i.unit}: ${Math.round(i.k)} kcal (P ${Math.round(i.p)} / C ${Math.round(i.c)} / F ${Math.round(i.f)} g)`;
+    b.textContent='✕';b.className='alt';b.onclick=()=>{items.splice(n,1);save();render()};
+    li.append(s,b);return li;
+  }));
+  $('saved').replaceChildren(new Option('Choose…',''),...Object.keys(db.foods).sort().map(n=>new Option(n,n)));
+}
+function fill(food){
+  for(const id of ['name','basis','k100','p100','c100','f100','dens']) $(id).value=food[id]??'';
+  if(!food.basis) $('basis').value='g';
+  $('unit').value=$('basis').value;$('amt').value='';preview();
+}
+async function lookup(code){
+  code=code.trim();if(!code)return;
+  const mine=Object.values(db.foods).find(f=>f.code===code);
+  if(mine){fill(mine);$('code').value=code;say('Loaded from saved foods.');return}
+  say('Searching…');
+  try{
+    const r=await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,brands,nutriments,nutrition_data_per,quantity`);
+    const j=await r.json();
+    if(!j.product){fill({});say('Product not found. Enter the label values; they will be saved with this barcode.');return}
+    const pr=j.product,n=pr.nutriments||{};
+    const liquid=/\d\s*(ml|cl|l)\b/i.test(pr.quantity||'');
+    fill({name:[pr.product_name,pr.brands].filter(Boolean).join(' - '),basis:liquid?'ml':'g',
+      k100:n['energy-kcal_100g'],p100:n.proteins_100g,c100:n.carbohydrates_100g,f100:n.fat_100g});
+    const missing=['energy-kcal_100g','proteins_100g','carbohydrates_100g','fat_100g'].some(k=>n[k]==null);
+    say(missing?'Found, but some values are missing. Check the label.':'Found. Check against the label, then enter the amount.');
+  }catch(e){say('Lookup failed. Check your connection or enter values by hand.')}
+}
+let reader;
+function stopScan(){reader?.reset();reader=null;$('video').style.display='none';$('scan').textContent='Scan barcode'}
+$('scan').onclick=async()=>{
+  if(reader)return stopScan();
+  if(!window.ZXing)return say('Scanner did not load. Type the barcode instead.');
+  reader=new ZXing.BrowserMultiFormatReader();
+  $('video').style.display='block';$('scan').textContent='Stop scanning';
+  try{
+    await reader.decodeFromConstraints({video:{facingMode:'environment'}},'video',res=>{
+      if(res&&reader){const c=res.getText();stopScan();$('code').value=c;lookup(c)}
+    });
+  }catch(e){stopScan();say('Camera unavailable. Allow camera access, or type the barcode.')}
+};
+$('lookup').onclick=()=>lookup($('code').value);
+$('saved').onchange=e=>{const f=db.foods[e.target.value];if(f){fill(f);$('code').value=f.code||''}};
+$('add').onclick=()=>{
+  const name=$('name').value.trim();
+  if(!name||!num('amt')||$('k100').value==='')return say('Enter a name, kcal and amount.');
+  const day=$('date').value;
+  (db.days[day]??=[]).push({name,amt:num('amt'),unit:$('unit').value,...portion()});
+  const food={code:$('code').value.trim()};
+  for(const id of ['name','basis','k100','p100','c100','f100','dens']) food[id]=$(id).value;
+  food.name=name;db.foods[name]=food;
+  save();render();fill({});$('code').value='';say('Added.');
+};
+$('sync').onclick=async()=>{
+  if(!db.key){$('budget').textContent='Add your API key in Settings first.';return}
+  const day=$('date').value;
+  try{
+    const r=await fetch(`https://intervals.icu/api/v1/athlete/0/activities?oldest=${day}T00:00:00&newest=${day}T23:59:59`,{headers:{Authorization:'Basic '+btoa('API_KEY:'+db.key)}});
+    if(!r.ok)throw new Error('error '+r.status);
+    db.burn[day]=Math.round((await r.json()).reduce((a,x)=>a+(x.calories||0),0));
+    save();render();
+  }catch(e){$('budget').textContent='Sync failed: '+e.message}
+};
+function shift(n){const d=new Date($('date').value+'T12:00');d.setDate(d.getDate()+n);$('date').value=iso(d);render()}
+$('prev').onclick=()=>shift(-1);$('next').onclick=()=>shift(1);$('date').onchange=render;
+for(const id of ['amt','unit','basis','dens','k100','p100','c100','f100']) $(id).addEventListener('input',preview);
+for(const id of ['target','key']){$(id).value=db[id];$(id).onchange=()=>{db[id]=$(id).value.trim();save();render()}}
+$('export').onclick=()=>{
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify({...db,key:''})],{type:'application/json'}));
+  a.download='fuel-log-backup.json';a.click();
+};
+$('import').onchange=async e=>{
+  try{const d=JSON.parse(await e.target.files[0].text());if(!d.days||!d.foods)throw 0;db={...db,...d,key:db.key};save();$('target').value=db.target;render();say('Backup restored.')}
+  catch(x){say('That file is not a valid backup.')}
+};
+$('date').value=iso(new Date());render();
+
+// keep a half-typed entry across closes
+const DRAFT=['code','name','basis','k100','p100','c100','f100','amt','unit','dens'];
+const keep=()=>{try{localStorage.setItem(KEY+'-draft',JSON.stringify(DRAFT.map(id=>$(id).value)))}catch(e){}};
+try{const d=JSON.parse(localStorage.getItem(KEY+'-draft'));if(d)DRAFT.forEach((id,n)=>$(id).value=d[n])}catch(e){}
+addEventListener('pagehide',keep);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)keep()});
+preview();
+
+// ask the browser not to evict the data, and warn if it cannot be stored
+navigator.storage?.persist?.();
+try{localStorage.setItem(KEY+'-test','1');if(location.protocol==='file:')throw 0}
+catch(e){say('Warning: your data may not be kept. Open the app from its web address, not from the file.')}
+</script>
+</body>
+</html>
