@@ -49,7 +49,8 @@ summary{font-weight:600}details>*+*{margin-top:8px}
     <label style="flex:1">kcal<input id="k100" inputmode="decimal"></label></div>
   <div class="row"><label>Protein g<input id="p100" inputmode="decimal"></label><label>Carbs g<input id="c100" inputmode="decimal"></label><label>Fat g<input id="f100" inputmode="decimal"></label></div>
   <div class="row"><label style="flex:1">Amount eaten<input id="amt" inputmode="decimal"></label>
-    <label style="flex:1">Unit<select id="unit"><option value="g">g</option><option value="ml">ml</option><option value="tsp">tsp (5 ml)</option><option value="tbsp">tbsp (15 ml)</option><option value="cup">cup (250 ml)</option></select></label></div>
+    <label style="flex:1">Unit<select id="unit"><option value="g">g</option><option value="ml">ml</option><option value="tsp">tsp (5 ml)</option><option value="tbsp">tbsp (15 ml)</option><option value="cup">cup (250 ml)</option><option value="piece">piece</option></select></label></div>
+  <div class="row" id="pwRow" hidden><label style="flex:1">One piece weighs, g (edible part)<input id="pw" inputmode="decimal"></label></div>
   <div class="row" id="densRow" hidden><label style="flex:1">Density, g per ml (water 1, milk 1.03, oil 0.92, flour about 0.53)<input id="dens" inputmode="decimal"></label></div>
   <div class="mute" id="preview"></div>
   <div class="row" style="margin-top:8px"><button id="add">Add to day</button></div>
@@ -90,6 +91,7 @@ const ML={ml:1,tsp:5,tbsp:15,cup:250};
 
 // amount expressed in the label's basis (g or ml)
 function inBasis(amount,unit,basis,density){
+  if(unit==='piece'){amount*=num('pw');unit='g'}
   if(unit==='g') return basis==='g'?amount:amount/density;
   const ml=amount*ML[unit];
   return basis==='ml'?ml:ml*density;
@@ -100,7 +102,8 @@ function portion(){
   return {k:num('k100')*q,p:num('p100')*q,c:num('c100')*q,f:num('f100')*q};
 }
 function preview(){
-  $('densRow').hidden=($('unit').value==='g')===($('basis').value==='g');
+  $('pwRow').hidden=$('unit').value!=='piece';
+  $('densRow').hidden=['g','piece'].includes($('unit').value)===($('basis').value==='g');
   const x=portion();
   $('preview').textContent=num('amt')?`${Math.round(x.k)} kcal · P ${x.p.toFixed(1)} g · C ${x.c.toFixed(1)} g · F ${x.f.toFixed(1)} g`:'';
 }
@@ -128,7 +131,7 @@ function render(){
   $('saved').replaceChildren(new Option('Choose…',''),...Object.keys(db.foods).sort().map(n=>new Option(n,n)));
 }
 function fill(food){
-  for(const id of ['name','basis','k100','p100','c100','f100','dens']) $(id).value=food[id]??'';
+  for(const id of ['name','basis','k100','p100','c100','f100','dens','pw']) $(id).value=food[id]??'';
   if(!food.basis) $('basis').value='g';
   $('per').value=food.per||100;
   $('unit').value=$('basis').value;$('amt').value='';preview();
@@ -168,10 +171,11 @@ $('saved').onchange=e=>{const f=db.foods[e.target.value];if(f){fill(f);$('code')
 $('add').onclick=()=>{
   const name=$('name').value.trim();
   if(!name||!num('amt')||num('per')<=0||$('k100').value==='')return say('Enter a name, serving size, kcal and amount.');
+  if($('unit').value==='piece'&&num('pw')<=0)return say('Enter the weight of one piece.');
   const day=$('date').value;
   (db.days[day]??=[]).push({name,amt:num('amt'),unit:$('unit').value,...portion()});
   const food={code:$('code').value.trim()};
-  for(const id of ['name','per','basis','k100','p100','c100','f100','dens']) food[id]=$(id).value;
+  for(const id of ['name','per','basis','k100','p100','c100','f100','dens','pw']) food[id]=$(id).value;
   food.name=name;db.foods[name]=food;
   save();render();fill({});$('code').value='';say('Added.');
 };
@@ -211,7 +215,7 @@ document.addEventListener('visibilitychange',()=>{
 });
 function shift(n){const d=new Date($('date').value+'T12:00');d.setDate(d.getDate()+n);$('date').value=iso(d);render();sync()}
 $('prev').onclick=()=>shift(-1);$('next').onclick=()=>shift(1);$('date').onchange=()=>{render();sync()};
-for(const id of ['amt','unit','per','basis','dens','k100','p100','c100','f100']) $(id).addEventListener('input',preview);
+for(const id of ['amt','unit','pw','per','basis','dens','k100','p100','c100','f100']) $(id).addEventListener('input',preview);
 for(const id of ['target','key','tp','tc','tf','boost']){$(id).value=db[id];$(id).onchange=()=>{db[id]=$(id).value.trim();save();render();if(id==='key')sync()}}
 $('export').onclick=()=>{
   const a=document.createElement('a');
@@ -258,10 +262,17 @@ Zucchini,17,1.2,3.1,0.3`.split('\n').forEach(row=>{
   });
   db.seeded=true;save();
 }
+// typical weight of one piece in grams (edible part), added once
+if(!db.pieces){
+  db.foods['Egg (large)']??={name:'Egg (large)',per:100,basis:'g',k100:'143',p100:'12.6',c100:'0.7',f100:'9.5',dens:'',code:''};
+  const w={'Apple':180,'Avocado':150,'Banana':120,'Carrot':60,'Cucumber':300,'Egg (large)':50,'Kiwi':70,'Lemon':60,'Mango':200,'Onion':110,'Orange':130,'Peach':150,'Pear':175,'Pepper (red)':120,'Potato':170,'Sweet potato':130,'Tomato':120,'Zucchini':200};
+  for(const [n,g] of Object.entries(w)) if(db.foods[n]) db.foods[n].pw||=String(g);
+  db.pieces=true;save();
+}
 $('date').value=iso(new Date());render();
 
 // keep a half-typed entry across closes
-const DRAFT=['code','name','basis','k100','p100','c100','f100','amt','unit','dens','per'];
+const DRAFT=['code','name','basis','k100','p100','c100','f100','amt','unit','dens','per','pw'];
 const keep=()=>{try{localStorage.setItem(KEY+'-draft',JSON.stringify(DRAFT.map(id=>$(id).value)))}catch(e){}};
 try{const d=JSON.parse(localStorage.getItem(KEY+'-draft'));if(d)DRAFT.forEach((id,n)=>$(id).value=d[n]??$(id).value)}catch(e){}
 addEventListener('pagehide',keep);
