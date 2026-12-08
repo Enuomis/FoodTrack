@@ -44,7 +44,8 @@ summary{font-weight:600}details>*+*{margin-top:8px}
   <div class="row"><input id="code" inputmode="numeric" placeholder="or type barcode"><button class="alt" id="lookup" style="width:auto">Find</button></div>
   <div class="row"><label style="flex:1">Saved foods<select id="saved"></select></label></div>
   <div class="row"><label style="flex:1">Name<input id="name"></label></div>
-  <div class="row"><label style="flex:1">Label values are per<select id="basis"><option value="g">100 g</option><option value="ml">100 ml</option></select></label>
+  <div class="row"><label style="flex:1">Label values are per<input id="per" inputmode="decimal" value="100"></label>
+    <label style="flex:1">g or ml<select id="basis"><option value="g">g</option><option value="ml">ml</option></select></label>
     <label style="flex:1">kcal<input id="k100" inputmode="decimal"></label></div>
   <div class="row"><label>Protein g<input id="p100" inputmode="decimal"></label><label>Carbs g<input id="c100" inputmode="decimal"></label><label>Fat g<input id="f100" inputmode="decimal"></label></div>
   <div class="row"><label style="flex:1">Amount eaten<input id="amt" inputmode="decimal"></label>
@@ -85,7 +86,7 @@ function inBasis(amount,unit,basis,density){
 }
 function portion(){
   const basis=$('basis').value,unit=$('unit').value;
-  const q=inBasis(num('amt'),unit,basis,num('dens')||1)/100;
+  const q=inBasis(num('amt'),unit,basis,num('dens')||1)/(num('per')||100);
   return {k:num('k100')*q,p:num('p100')*q,c:num('c100')*q,f:num('f100')*q};
 }
 function preview(){
@@ -111,6 +112,7 @@ function render(){
 function fill(food){
   for(const id of ['name','basis','k100','p100','c100','f100','dens']) $(id).value=food[id]??'';
   if(!food.basis) $('basis').value='g';
+  $('per').value=food.per||100;
   $('unit').value=$('basis').value;$('amt').value='';preview();
 }
 async function lookup(code){
@@ -147,11 +149,11 @@ $('lookup').onclick=()=>lookup($('code').value);
 $('saved').onchange=e=>{const f=db.foods[e.target.value];if(f){fill(f);$('code').value=f.code||''}};
 $('add').onclick=()=>{
   const name=$('name').value.trim();
-  if(!name||!num('amt')||$('k100').value==='')return say('Enter a name, kcal and amount.');
+  if(!name||!num('amt')||num('per')<=0||$('k100').value==='')return say('Enter a name, serving size, kcal and amount.');
   const day=$('date').value;
   (db.days[day]??=[]).push({name,amt:num('amt'),unit:$('unit').value,...portion()});
   const food={code:$('code').value.trim()};
-  for(const id of ['name','basis','k100','p100','c100','f100','dens']) food[id]=$(id).value;
+  for(const id of ['name','per','basis','k100','p100','c100','f100','dens']) food[id]=$(id).value;
   food.name=name;db.foods[name]=food;
   save();render();fill({});$('code').value='';say('Added.');
 };
@@ -167,7 +169,7 @@ $('sync').onclick=async()=>{
 };
 function shift(n){const d=new Date($('date').value+'T12:00');d.setDate(d.getDate()+n);$('date').value=iso(d);render()}
 $('prev').onclick=()=>shift(-1);$('next').onclick=()=>shift(1);$('date').onchange=render;
-for(const id of ['amt','unit','basis','dens','k100','p100','c100','f100']) $(id).addEventListener('input',preview);
+for(const id of ['amt','unit','per','basis','dens','k100','p100','c100','f100']) $(id).addEventListener('input',preview);
 for(const id of ['target','key']){$(id).value=db[id];$(id).onchange=()=>{db[id]=$(id).value.trim();save();render()}}
 $('export').onclick=()=>{
   const a=document.createElement('a');
@@ -178,12 +180,48 @@ $('import').onchange=async e=>{
   try{const d=JSON.parse(await e.target.files[0].text());if(!d.days||!d.foods)throw 0;db={...db,...d,key:db.key};save();$('target').value=db.target;render();say('Backup restored.')}
   catch(x){say('That file is not a valid backup.')}
 };
+// built-in produce, raw, per 100 g: name, kcal, protein, carbs, fat (added once, never overwrites yours)
+if(!db.seeded){
+  `Apple,52,0.3,13.8,0.2
+Avocado,160,2,8.5,14.7
+Banana,89,1.1,22.8,0.3
+Blueberries,57,0.7,14.5,0.3
+Broccoli,34,2.8,6.6,0.4
+Carrot,41,0.9,9.6,0.2
+Cauliflower,25,1.9,5,0.3
+Celery,16,0.7,3,0.2
+Cucumber,15,0.7,3.6,0.1
+Grapes,69,0.7,18.1,0.2
+Kiwi,61,1.1,14.7,0.5
+Lemon,29,1.1,9.3,0.3
+Lettuce (romaine),17,1.2,3.3,0.3
+Mango,60,0.8,15,0.4
+Mushrooms (white),22,3.1,3.3,0.3
+Onion,40,1.1,9.3,0.1
+Orange,47,0.9,11.8,0.1
+Peach,39,0.9,9.5,0.3
+Pear,57,0.4,15.2,0.1
+Pepper (red),31,1,6,0.3
+Pineapple,50,0.5,13.1,0.1
+Potato,77,2,17.5,0.1
+Raspberries,52,1.2,11.9,0.7
+Spinach,23,2.9,3.6,0.4
+Strawberries,32,0.7,7.7,0.3
+Sweet potato,86,1.6,20.1,0.1
+Tomato,18,0.9,3.9,0.2
+Watermelon,30,0.6,7.6,0.2
+Zucchini,17,1.2,3.1,0.3`.split('\n').forEach(row=>{
+    const [name,k100,p100,c100,f100]=row.split(',');
+    db.foods[name]??={name,per:100,basis:'g',k100,p100,c100,f100,dens:'',code:''};
+  });
+  db.seeded=true;save();
+}
 $('date').value=iso(new Date());render();
 
 // keep a half-typed entry across closes
-const DRAFT=['code','name','basis','k100','p100','c100','f100','amt','unit','dens'];
+const DRAFT=['code','name','basis','k100','p100','c100','f100','amt','unit','dens','per'];
 const keep=()=>{try{localStorage.setItem(KEY+'-draft',JSON.stringify(DRAFT.map(id=>$(id).value)))}catch(e){}};
-try{const d=JSON.parse(localStorage.getItem(KEY+'-draft'));if(d)DRAFT.forEach((id,n)=>$(id).value=d[n])}catch(e){}
+try{const d=JSON.parse(localStorage.getItem(KEY+'-draft'));if(d)DRAFT.forEach((id,n)=>$(id).value=d[n]??$(id).value)}catch(e){}
 addEventListener('pagehide',keep);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)keep()});
 preview();
